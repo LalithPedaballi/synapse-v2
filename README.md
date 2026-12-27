@@ -1,10 +1,10 @@
-# SYNAPSE V2 · Neural Observatory
+# SYNAPSE V2 · Neural Network Observatory
 
-An interactive 3D instrument for exploring real decoder inference locally. Choose **GPT-2 Research Mode** for completions or **Qwen Chat Mode** for instruction-tuned conversation, then inspect signed activations, causal attention, and next-token distributions.
+An interactive 3D instrument for exploring local transformer inference. Choose **GPT-2 Research Mode** for text completion or **Qwen Chat Mode** for conversation. The dashboard keeps the question and answer together below the live network, with measured attention, activations, and next-token probabilities available in the inspector on the right.
 
-Press **P** for the manual recording workspace. Enter a prompt, press **Play**, and explore the network as captured model data progresses from tokenization to the generated response. See the [35-second recording guide](docs/PRESENTATION_GUIDE.md).
+![Neural Network dashboard showing the live Qwen transformer, the chat, and the next-token inspector](assets/screenshots/dashboard.png)
 
-![SYNAPSE V2 Presentation Mode](assets/screenshots/upgrade/03-idle-presentation.png)
+Press **P** for the manual recording workspace. Enter a prompt, press **Play**, and follow the captured computation from tokenization to the generated response. The film button replays your latest completed prompt from its captured trace. See the [presentation guide](docs/PRESENTATION_GUIDE.md).
 
 <table>
   <tr>
@@ -47,7 +47,7 @@ Run `npm run build` for static assets. A static host needs to forward `/ws` and 
 
 ## Explore
 
-- **Network** shows the embedding volume, 144 attention heads, projection stages, MLPs, residual bypasses, and vocabulary projection. Select a block to move the camera inside it.
+- **Network** shows the embedding volume, attention heads, projection stages, MLPs, residual bypasses, and vocabulary projection for the loaded checkpoint. Select a block to move the camera inside it.
 - **Attention** shows measured token-to-token weights for one layer and head. Select a heatmap cell to highlight its query and key in the 3D overlay.
 - **Activations** exposes signed values, distribution summaries, top channels, and layer-by-layer RMS. Select a rendered neuron in this mode to inspect its tensor and channel.
 - **Predictions** shows raw model probabilities and probabilities after decoding filters, with the selected ID, logits on hover, and token history.
@@ -73,8 +73,8 @@ Run `npm run build` for static assets. A static host needs to forward `/ws` and 
 
 ```mermaid
 flowchart LR
-  Prompt --> BPE[GPT-2 tokenizer]
-  BPE --> Model[PyTorch GPT-2 with KV cache]
+  Prompt --> Tokenizer[Checkpoint tokenizer]
+  Tokenizer --> Model[PyTorch decoder with KV cache]
   Model --> Hooks[Hooks and attention weights]
   Model --> Decoder[Raw softmax and sampling]
   Hooks --> Stream[Bounded WebSocket token snapshots]
@@ -110,5 +110,7 @@ Use `npx playwright install chromium` from `frontend/` for the bundled browser. 
 - Future work includes trace export, more checkpoint families, and synchronized side-by-side 3D comparison.
 
 ## Attribution
+
+Visualization by Sri Lalith Reddy · © 2026
 
 Application code is MIT licensed. The separately downloaded checkpoints are [OpenAI GPT-2 Small](https://huggingface.co/openai-community/gpt2), under its repository’s MIT license, and [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct), under Apache 2.0. The backend uses PyTorch, Transformers, FastAPI, Uvicorn, and NumPy. The renderer uses React, Three.js, React Three Fiber, Drei, React Three Postprocessing, Zustand, and Lucide. Inter and IBM Plex Mono are bundled through Fontsource under the SIL Open Font License. Dependency notices are distributed by their respective packages.

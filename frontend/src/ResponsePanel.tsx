@@ -16,8 +16,11 @@ export default function ResponsePanel({ prompt, text, streaming, label, presenta
 
   return <section className={`response-panel ${presentation ? 'presentation-response' : 'completion'}`} aria-label="Generated response">
     <div className="response-head">
-      <div className="response-heading"><span className="micro response-label">{label}</span>
-        {prompt && <span className="response-question" title={prompt}>{prompt}</span>}</div>
+      <div className="response-heading">
+        {prompt && !presentation && <p className="response-question" tabIndex={0}>{prompt}</p>}
+        <span className="micro response-label">{label}</span>
+        {prompt && presentation && <span className="response-question" title={prompt}>{prompt}</span>}
+      </div>
       <button type="button" className="icon-button response-expand" title="Expand generated text" onClick={() => expand(true)}><ArrowUpRight size={17} /></button>
     </div>
     <p ref={answer} className={presentation ? 'answer-preview' : 'completion-text answer-preview'} tabIndex={0}>
