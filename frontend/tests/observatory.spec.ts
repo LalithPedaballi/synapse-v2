@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import type { Event, Frame, Token } from '../src/data'
+import { tokenLabel } from '../src/data'
 
 const gallery = process.env.SYNAPSE_GALLERY
 const shot = async (page: Page, name: string) => {
@@ -8,11 +10,11 @@ const shot = async (page: Page, name: string) => {
 
 async function ready(page: Page) {
   await page.goto('/')
-  await expect(page.getByText('Model ready', { exact: false })).toBeVisible({ timeout: 45_000 })
+  await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible({ timeout: 45_000 })
   const picker = page.getByRole('combobox', { name: 'Language model' })
   if (await picker.inputValue() !== 'gpt2') {
     await picker.selectOption('gpt2')
-    await expect(page.getByText('Model ready', { exact: false })).toBeVisible({ timeout: 45_000 })
+    await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible({ timeout: 45_000 })
     await expect(picker).toHaveValue('gpt2')
   }
   await expect(page.locator('canvas')).toBeVisible()
@@ -22,7 +24,7 @@ async function generate(page: Page, prompt: string, wait = true) {
   await page.getByRole('textbox', { name: 'PROMPT', exact: true }).fill(prompt)
   await page.getByRole('button', { name: 'Play', exact: true }).click()
   await expect(page.locator('.completion-text')).toContainText(prompt, { timeout: 30_000 })
-  if (wait) await expect(page.getByText('Model ready', { exact: false })).toBeVisible({ timeout: 30_000 })
+  if (wait) await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible({ timeout: 30_000 })
   return page.locator('.completion-text').innerText()
 }
 
@@ -42,7 +44,10 @@ test('GPU scene, live model data, five modes, comparison and playback', async ({
     await expect(page.locator('#prompt')).toBeVisible()
     await expect.poll(async () => {
       const box = await page.locator('canvas').boundingBox()
-      return Boolean(box && box.width > width * .68 && box.height > height * .60)
+      const chat = await page.getByRole('region', { name: 'Chat', exact: true }).boundingBox()
+      const profile = await page.getByRole('region', { name: 'Model profile' }).boundingBox()
+      return Boolean(box && chat && profile && box.width > width * .52 && box.height > height * .60 &&
+        chat.x + chat.width <= box.x && profile.x >= box.x + box.width)
     }).toBe(true)
   }
   await page.getByRole('button', { name: 'Performance inspector' }).click()
@@ -54,7 +59,7 @@ test('GPU scene, live model data, five modes, comparison and playback', async ({
 
   const french = await generate(page, 'The capital of France is', false)
   await shot(page, '02-generation')
-  await expect(page.getByText('Model ready', { exact: false })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible({ timeout: 30_000 })
   expect(french.length).toBeGreaterThan('The capital of France is'.length)
   await page.getByRole('button', { name: 'Attention', exact: true }).click()
   await page.getByRole('combobox', { name: 'Attention head' }).selectOption('3')
@@ -99,65 +104,120 @@ test('GPU scene, live model data, five modes, comparison and playback', async ({
   expect(errors).toEqual([])
 })
 
-test('full 45-second recorded demo, pause, restart and presentation', async ({ page }) => {
+test('exploration requires captured inference and supports keyboard, pause, speed and restart', async ({ page }) => {
   await ready(page)
-  await page.getByRole('button', { name: 'Cinematic demo (D)' }).click()
-  await expect(page.getByText('Inside GPT-2 Research Mode', { exact: true })).toBeVisible({ timeout: 35_000 })
-  await page.getByRole('button', { name: 'Pause demo' }).click()
-  await expect(page.getByRole('button', { name: 'Resume demo' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Explore Inference (D)' })).toBeDisabled()
+  await page.keyboard.press('d')
+  const explorer = page.getByRole('region', { name: 'Inference Explorer' })
+  await expect(explorer).toHaveCount(0)
   const png = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Save scene screenshot' }).click()
   expect((await png).suggestedFilename()).toMatch(/^synapse-.+\.png$/)
-  await page.getByRole('button', { name: 'Restart demo' }).click()
-  await expect(page.getByText('The residual stream', { exact: true })).toBeVisible({ timeout: 25_000 })
-  await shot(page, '07-cinematic')
-  await expect(page.getByText('Causal self-attention', { exact: true })).toBeVisible({ timeout: 15_000 })
-  await expect(page.locator('.demo-data .heatmap')).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByText('Next-token distribution', { exact: true })).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText('Inside a 124M parameter transformer', { exact: true })).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText('45 / 45s', { exact: false })).toBeVisible({ timeout: 8_000 })
-  await page.getByRole('button', { name: 'Exit demo' }).click()
-  await page.getByRole('button', { name: 'Toggle fullscreen' }).click()
-  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true)
-  await page.keyboard.press('h')
-  await shot(page, '08-presentation')
+
+  await generate(page, 'The capital of France is')
+  await expect(explorer).toHaveCount(0)
+  await page.locator('body').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('d')
+  await expect(explorer.getByText('Inference Replay • 1.74×')).toBeVisible()
+  await explorer.getByRole('button', { name: 'Pause inference replay' }).click()
+  const progress = explorer.getByRole('progressbar')
+  const pausedAt = await progress.getAttribute('value')
+  await page.waitForTimeout(420)
+  await expect(progress).toHaveAttribute('value', pausedAt!)
+  await explorer.getByRole('combobox', { name: 'Inference replay speed' }).selectOption('2')
+  await expect(explorer.getByText('Inference Replay • 2×')).toBeVisible()
+  await explorer.getByRole('button', { name: 'About inference measurements' }).click()
+  await expect(explorer.getByText(/geometry and signal motion are simplified/)).toBeVisible()
+  await explorer.getByRole('button', { name: 'Resume inference replay' }).click()
+  await expect(explorer.getByRole('heading', { name: 'Embeddings' })).toBeVisible()
+  await explorer.getByRole('button', { name: 'Restart inference replay' }).click()
+  await expect(explorer.getByRole('heading', { name: 'Tokenization' })).toBeVisible()
+  await explorer.getByRole('button', { name: 'Exit inference replay' }).click()
+  await expect(explorer).toHaveCount(0)
+  await expect(page.locator('.completion-text')).toContainText('The capital of France is')
 })
 
-test('film replays the completed Qwen answer and shows the cinematic credit', async ({ page }) => {
+test('matches real Qwen evidence across three prompts and completes seven replay stages at 1.74×', async ({ page }) => {
   let generations = 0
+  const captured = new Map<string, { tokens: Token[]; frames: Frame[] }>()
   page.on('websocket', socket => {
     socket.on('framesent', ({ payload }) => {
-      if (typeof payload === 'string' && JSON.parse(payload).action === 'generate') generations++
+      if (typeof payload !== 'string') return
+      const request = JSON.parse(payload)
+      if (request.action === 'generate') {
+        generations++
+        captured.set(request.generation, { tokens: [], frames: [] })
+      }
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const message = JSON.parse(payload.toString()) as Event
+      const sample = captured.get(message.generation ?? '')
+      if (!sample) return
+      if (message.event === 'prompt_tokens') sample.tokens = message.data as Token[]
+      if (message.event === 'token_step') sample.frames.push(message.data as Frame)
     })
   })
   await page.goto('/')
-  const ready = page.getByText('Model ready', { exact: false })
+  const ready = page.getByText(/^(Model ready|Inference captured)$/i)
   await expect(ready).toBeVisible({ timeout: 45_000 })
   const picker = page.getByRole('combobox', { name: 'Language model' })
   if (await picker.inputValue() !== 'qwen') {
     await picker.selectOption('qwen')
+    await expect(picker).toHaveValue('qwen')
     await expect(ready).toBeVisible({ timeout: 45_000 })
   }
-
-  const prompt = 'What planet do we live on? Answer in one sentence.'
-  await page.getByRole('textbox', { name: 'PROMPT', exact: true }).fill(prompt)
-  await page.getByRole('button', { name: 'Play', exact: true }).click()
-  const completion = page.locator('.completion-text')
-  await expect(completion).toContainText('Earth', { timeout: 30_000 })
-  await expect(ready).toBeVisible({ timeout: 30_000 })
-  const answer = await completion.innerText()
-  expect(generations).toBe(1)
-
-  await page.getByRole('button', { name: 'Cinematic demo (D)' }).click()
-  await expect(page.getByText('Inside Qwen Chat Mode', { exact: true })).toBeVisible()
-  const caption = page.locator('.demo-caption')
-  await expect(caption.locator('p')).toHaveText(prompt, { timeout: 12_000 })
-  await expect(caption.locator('p')).toHaveText(answer, { timeout: 42_000 })
-  await expect(caption.getByRole('heading', { name: 'SYNAPSE V2', exact: true })).toBeVisible({ timeout: 8_000 })
-  await expect(caption.locator('p')).toHaveText('Inside a 1.54B parameter transformer')
-  await expect(caption.locator('.film-credit')).toHaveText('Visualization by Sri Lalith Reddy · © 2026')
-  expect(generations).toBe(1)
-  await shot(page, 'film-credit')
+  const explorer = page.getByRole('region', { name: 'Inference Explorer' })
+  const prompts = ['What is 3 plus 4? Give just the number.', 'What color is a ripe banana? Answer briefly.',
+    'What planet do we live on? Answer in one sentence.']
+  const measurements = []
+  for (const [index, prompt] of prompts.entries()) {
+    const field = page.getByRole('textbox', { name: 'PROMPT', exact: true })
+    await field.fill(prompt)
+    await field.press('Enter')
+    await expect(page.getByText('Inference captured', { exact: true })).toBeVisible({ timeout: 35_000 })
+    await expect(explorer).toHaveCount(0)
+    await expect(page.locator('.response-question')).toHaveText(prompt)
+    const sample = Array.from(captured.values())[index]
+    expect(sample.tokens.length).toBeGreaterThan(1)
+    expect(sample.frames.length).toBeGreaterThan(0)
+    expect(sample.tokens.map(token => token.text).join('').trim()).toBe(prompt)
+    await expect(page.locator('.completion-text')).toHaveText(sample.frames.at(-1)!.text)
+    expect(sample.frames[0].position.prompt).toBeDefined()
+    measurements.push(sample.frames[0].position.prompt!.values)
+  }
+  expect(new Set(measurements).size).toBe(prompts.length)
+  const latest = Array.from(captured.values()).at(-1)!
+  const answer = latest.frames.at(-1)!.text
+  const begin = Date.now()
+  await page.getByRole('region', { name: 'Chat', exact: true }).getByRole('button', { name: 'Explore Inference', exact: false }).click()
+  await expect(explorer.getByText('Inference Replay • 1.74×')).toBeVisible()
+  await expect(explorer.locator('.explorer-prompt')).toContainText(prompts.at(-1)!)
+  await expect(explorer.getByRole('heading', { name: 'Tokenization' })).toBeVisible()
+  await expect(explorer.locator('.explorer-tokens li')).toHaveCount(latest.tokens.length)
+  await expect(explorer.locator('.explorer-tokens li').first()).toContainText('ID ' + latest.tokens[0].id)
+  await expect(explorer.getByRole('heading', { name: 'Embeddings' })).toBeVisible()
+  await expect(explorer.getByRole('heading', { name: 'Self-attention' })).toBeVisible()
+  await expect(explorer.locator('.explorer-weights li').first()).toBeVisible()
+  await expect(explorer.getByRole('heading', { name: 'Transformer blocks' })).toBeVisible({ timeout: 8_000 })
+  await expect(explorer.getByText('Residual output RMS')).toBeVisible()
+  await expect(explorer.getByRole('heading', { name: 'Next-token prediction' })).toBeVisible({ timeout: 8_000 })
+  await expect(explorer.locator('.selected-token')).toHaveText(tokenLabel(latest.frames[0].selected))
+  const top = [...latest.frames[0].candidates].sort((a, b) => b.raw - a.raw)[0]
+  await expect(explorer.locator('.prediction-row').first()).toContainText((top.raw * 100).toFixed(1) + '%')
+  await expect(explorer.getByRole('heading', { name: 'Response generation' })).toBeVisible()
+  await expect(explorer.locator('.explorer-response')).toContainText(answer, { timeout: 7_000 })
+  await expect(explorer.getByRole('heading', { name: 'SYNAPSE V2' })).toBeVisible()
+  await expect(explorer.locator('.explorer-credit')).toHaveText('Built by Sri Lalith Reddy')
+  await expect(explorer.locator('.explorer-attribution')).toContainText('1.54B parameters')
+  await expect(explorer.getByRole('progressbar')).toHaveAttribute('value', '45')
+  const seconds = (Date.now() - begin) / 1000
+  console.log('1.74× inference replay elapsed seconds', seconds)
+  expect(seconds).toBeGreaterThan(25)
+  expect(seconds).toBeLessThan(28)
+  expect(generations).toBe(3)
+  await shot(page, 'inference-credit')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.completion-text')).toHaveText(answer)
 })
 
 test('reconnects a closed WebSocket', async ({ page }) => {
@@ -173,7 +233,7 @@ test('reconnects a closed WebSocket', async ({ page }) => {
     }
   })
   await page.goto('/')
-  await expect(page.getByText('Model ready', { exact: false })).toBeVisible({ timeout: 45_000 })
+  await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible({ timeout: 45_000 })
   await expect.poll(() => connections, { timeout: 10_000 }).toBeGreaterThan(1)
-  await expect(page.getByText('Model ready', { exact: false })).toBeVisible()
+  await expect(page.getByText(/^(Model ready|Inference captured)$/i)).toBeVisible()
 })

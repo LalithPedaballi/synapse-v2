@@ -13,3 +13,4 @@ test-results/
 *.bin
 *.webm
 *.mp4
+!/assets/demo/synapse-v2-demo.mp4

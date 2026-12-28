@@ -11,7 +11,6 @@ let attempts = 0
 let bytes = 0
 let lastMetric = 0
 let continuation: (() => void) | undefined
-let completedTrace: Frame | undefined
 let resetPending: string | null = null
 let desiredModel: ModelKey | null = null
 
@@ -81,7 +80,7 @@ export function connect() {
       if (error.scope === 'model') desiredModel = null
       appendTurn()
       set({ error: error.scope === 'model' ? `${error.message} Select a checkpoint to retry.` : error.message, active: null,
-        demoPending: false, presentationPlaying: false, status: error.scope === 'model' ? 'error' : read().status, loadingKey: null })
+        presentationPlaying: false, status: error.scope === 'model' ? 'error' : read().status, loadingKey: null })
       return
     }
     if (!message.generation || message.generation !== read().active) return
@@ -110,10 +109,10 @@ export function connect() {
     if (message.event === 'generation_completed' || message.event === 'generation_cancelled') {
       if (resetPending === message.generation) resetPending = null
       const completed = message.event === 'generation_completed'
-      if (!read().purpose.startsWith('compare')) completedTrace = completed ? read().frames[0] : undefined
       appendTurn()
-      set({ active: null, demoPending: false })
-      if (completed && read().purpose === 'demo' && read().frames.length) startDemo()
+      set(s => ({ active: null, ...(s.purpose.startsWith('compare') ? {} : {
+        traceComplete: completed && s.frames.length > 0,
+      }) }))
       const then = continuation
       continuation = undefined
       if (completed) then?.()
@@ -124,7 +123,7 @@ export function connect() {
     continuation = undefined
     const active = read().active
     appendTurn()
-    set({ connection: 'offline', active: null, demoPending: false,
+    set({ connection: 'offline', active: null,
       error: active ? 'Connection lost during inference. Captured steps are still available.' : '' })
     retry = setTimeout(connect, Math.min(750 * 2 ** attempts++, 8000))
   }
@@ -156,7 +155,7 @@ export function generate(settings: Settings, purpose: Purpose = 'live') {
     settings: chat ? { ...settings, prompt: '' } : s.settings,
     frames: [], cursor: 0, promptTokens: [], userTokens: [], live: purpose === 'live' && s.journeyBehavior === 'live',
     playing: false, token: -1, journeyStage: 0, journeyPlaying: false,
-    demoTime: null, demoPending: purpose === 'demo', playbackLayer: -1,
+    replayTime: null, replayPlaying: false, traceComplete: false, playbackLayer: -1,
   }) })
   socket.send(JSON.stringify({ action: 'generate', generation, model: s.model.key, settings: { ...settings,
     history: chat ? s.turns : [] } }))
@@ -176,27 +175,11 @@ export function comparePrompts(a: string, b: string) {
   if (generate({ ...settings, prompt: a }, 'compare-a')) continuation = () => { generate({ ...settings, prompt: b }, 'compare-b') }
 }
 
-export const demoPrompt = 'The future of artificial intelligence is'
-export const chatDemoPrompt = 'In two short sentences, explain why artificial intelligence matters.'
-export function startDemo() {
-  const s = read()
-  if (s.active || !s.model || s.presentation) return
-  // Replay the user's actual completed trace without requesting a second answer.
-  if (!s.frames.length || s.frames[0] !== completedTrace || s.frames[0].modelKey !== s.model.key) {
-    generate({ ...s.settings, prompt: s.model.chat ? chatDemoPrompt : demoPrompt, limit: s.model.chat ? 56 : 14, greedy: true }, 'demo')
-    return
-  }
-  set(state => ({ cursor: 0, mode: 'Network', camera: 'Cinematic Flythrough', cameraChange: state.cameraChange + 1,
-    insideBlock: false, inspector: false, controls: false, comparisonOpen: false, playbackLayer: -1, demoTime: 0, head: 0,
-    demoPlaying: true, token: -1, live: false, playing: false, journeyPlaying: false }))
-}
-
 export function reset() {
   if (read().active) return
   continuation = undefined
-  completedTrace = undefined
-  set({ frames: [], promptTokens: [], userTokens: [], cursor: 0, token: -1, demoTime: null, demoPlaying: false,
-    demoPending: false, presentationPlaying: false, presentationPlayback: initialPlayback, live: true, playing: false, journeyPlaying: false, journeyStage: 0,
+  set({ frames: [], promptTokens: [], userTokens: [], cursor: 0, token: -1, replayTime: null, replayPlaying: false, traceComplete: false,
+    presentationPlaying: false, presentationPlayback: initialPlayback, live: true, playing: false, journeyPlaying: false, journeyStage: 0,
     playbackLayer: -1, pendingPrompt: '', response: '', error: '' })
 }
 
@@ -208,7 +191,7 @@ export function newConversation() {
 
 export function togglePresentation() {
   const s = read()
-  if (s.demoTime !== null) return
+  if (s.replayTime !== null) return
   set({ presentation: !s.presentation, controls: false, comparisonOpen: false,
     rotate: false, clean: false, insideBlock: false })
 }

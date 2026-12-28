@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
-import { Vector3, MathUtils, CatmullRomCurve3 } from 'three'
+import { Vector3, MathUtils } from 'three'
 import type { OrbitControls as Orbit } from 'three-stdlib'
 import { read, set } from '../store'
 import { blockPosition, inputPosition, networkHalfWidth, outputPosition } from './geometry'
@@ -10,8 +10,8 @@ import { moveJourney } from '../Journey'
 import { advancePresentation, initialPlayback } from '../presentationTiming'
 import type { PresentationPlayback } from '../presentationTiming'
 
-export const demoDuration = 45
-const snaps = [0, 5, 10, 16, 24, 31, 38, 45]
+import { replayAt, replayDuration, replayQuery } from '../inferenceReplay'
+
 const V = (x: number, y: number, z: number) => new Vector3(x, y, z)
 const wireDirection = V(.22, .17, 1).normalize()
 
@@ -45,7 +45,8 @@ export function CameraRig({ blocks }: { blocks: number }) {
   const userMoved = useRef(false)
   const aspectHistory = useRef(0)
   const clock = useRef(0)
-  const cinematic = useRef<number | null>(null)
+  const replay = useRef<number | null>(null)
+  const origin = useRef({ position: new Vector3(), target: new Vector3() })
   const report = useRef(0)
   const playclock = useRef(0)
   const journeyClock = useRef(0)
@@ -56,16 +57,17 @@ export function CameraRig({ blocks }: { blocks: number }) {
   const full = useMemo(() => overview(blocks, Math.max(.4, aspect), 43), [blocks, aspect])
   const tour = useMemo(() => {
     const input = inputPosition(blocks), output = outputPosition(blocks)
-    const layer = blockPosition(Math.floor(blocks / 3), blocks)
-    const near = blockPosition(1, blocks)
-    const positions = [
-      input.clone().add(V(-.8, .3, 5.1)), full.position.clone(), input.clone().add(V(-2, 4.8, 13)),
-      near.clone().add(V(2.2, 5, 13)), layer.clone().add(V(-3, 4.4, 9.9)), layer.clone().add(V(1, 4.3, 10.5)),
-      output.clone().add(V(-3.4, 5.2, 15.7)), full.position.clone(),
-    ]
-    const targets = [input.clone(), full.target.clone(), input.clone(), near.clone(), layer.clone(), layer.clone(), output.clone(), full.target.clone()]
-    return { positions: new CatmullRomCurve3(positions), targets: new CatmullRomCurve3(targets) }
-  }, [blocks, full])
+    const first = blockPosition(0, blocks)
+    const fit = Math.max(1, Math.min(1.9, 1.2 / aspect))
+    return {
+      tokens: { target: input, position: input.clone().add(V(-2, 4, 22 * fit)) },
+      embedding: { target: input, position: input.clone().add(V(-2, 3, 16 * fit)) },
+      attention: { target: first, position: first.clone().add(V(-3, 4, 16 * fit)) },
+      output: { target: output, position: output.clone().add(V(-2, 4, 19 * fit)) },
+    }
+  }, [blocks, aspect])
+  const path = useMemo(() => Array.from({ length: blocks }, (_, i) => blockPosition(i, blocks)), [blocks])
+  const travelOffset = useMemo(() => V(0, 6, 24 * Math.max(1, Math.min(1.65, 1.25 / aspect))), [aspect])
 
   useFrame((_, delta) => {
     const control = orbit.current
@@ -77,7 +79,7 @@ export function CameraRig({ blocks }: { blocks: number }) {
       userMoved.current = true
     }
     presentationRunning.current = run
-    control.autoRotate = s.rotate && s.demoTime === null && !s.presentation
+    control.autoRotate = s.rotate && s.replayTime === null && !s.presentation
     control.autoRotateSpeed = .26
     if (s.presentation && s.purpose === 'presentation' && s.presentationPlaying) {
       if (s.presentationPlayback === initialPlayback) manual.current = initialPlayback
@@ -92,34 +94,57 @@ export function CameraRig({ blocks }: { blocks: number }) {
     } else {
       manual.current = s.presentationPlayback
     }
-    if (s.demoTime !== null && !s.presentation) {
-      if (cinematic.current !== s.cameraChange) {
-        clock.current = s.demoTime
+    control.enabled = s.replayTime === null
+    if (s.replayTime !== null && !s.presentation) {
+      if (replay.current !== s.cameraChange) {
+        clock.current = s.replayTime
         report.current = -1
-        cinematic.current = s.cameraChange
+        replay.current = s.cameraChange
+        origin.current.position.copy(camera.position)
+        origin.current.target.copy(control.target)
+      } else if (s.replayPlaying && delta <= .25) {
+        clock.current = Math.min(replayDuration, clock.current + delta * s.replaySpeed)
       }
-      if (s.demoPlaying) clock.current = Math.min(demoDuration, clock.current + delta)
       const t = clock.current
-      const segment = Math.min(snaps.length - 2, snaps.findIndex((value, index) => index === snaps.length - 1 || value > t) - 1)
-      const normalized = (t - snaps[segment]) / (snaps[segment + 1] - snaps[segment])
-      const shot = (segment + MathUtils.smoothstep(normalized, 0, 1)) / (snaps.length - 1)
-      tour.positions.getPoint(shot, goal.position)
-      tour.targets.getPoint(shot, goal.target)
+      const { stage, fraction, layer, cursor } = replayAt(t, blocks, s.frames.length)
+      const blend = (from: typeof full, to: typeof full, alpha: number) => {
+        const amount = MathUtils.smoothstep(alpha, 0, 1)
+        goal.position.lerpVectors(from.position, to.position, amount)
+        goal.target.lerpVectors(from.target, to.target, amount)
+      }
+      if (stage === 0) blend(origin.current, tour.tokens, fraction)
+      else if (stage === 1) blend(tour.tokens, tour.embedding, fraction)
+      else if (stage === 2) blend(tour.embedding, tour.attention, Math.min(1, fraction * 2))
+      else if (stage === 3) {
+        const progress = (blocks - 1) * fraction
+        const index = Math.floor(progress)
+        const a = path[index]
+        const b = path[Math.min(index + 1, blocks - 1)]
+        goal.target.lerpVectors(a, b, progress - index)
+        goal.position.copy(goal.target).add(travelOffset)
+        const entry = 1 - MathUtils.smoothstep(fraction, 0, .17)
+        goal.target.lerp(tour.attention.target, entry)
+        goal.position.lerp(tour.attention.position, entry)
+      } else if (stage === 4) {
+        const target = path[blocks - 1]
+        blend({ target, position: target.clone().add(travelOffset) }, tour.output, Math.min(1, fraction * 2))
+      } else blend(tour.output, full, (t - 34) / (replayDuration - 34))
       camera.position.copy(goal.position)
       control.target.copy(goal.target)
       control.update()
-      if (t - report.current > .08 || t === 0 || (t >= demoDuration && s.demoPlaying)) {
+      const previous = replayAt(s.replayTime, blocks, s.frames.length)
+      if (t - report.current > .04 || stage !== previous.stage || cursor !== previous.cursor || layer !== previous.layer ||
+          (t >= replayDuration && s.replayPlaying)) {
         report.current = t
-        const inspect = Math.floor(blocks / 3)
-        const layer = t < 12 ? -1 : t < 24 ? Math.floor((t - 12) / 12 * inspect) : t < 31 ? inspect
-          : Math.min(blocks, Math.floor(inspect + (t - 31) / 7 * (blocks - inspect)))
-        set({ demoTime: t, demoPlaying: t < demoDuration && s.demoPlaying, playbackLayer: layer,
-          layer: Math.max(0, Math.min(blocks - 1, layer)), mode: t >= 25 && t < 30 ? 'Attention' : t >= 35 && t < 39 ? 'Predictions' : 'Network',
-          cursor: t < 39 ? 0 : Math.min(s.frames.length - 1, Math.floor((t - 39) * s.frames.length / 5.5)) })
+        const first = s.frames[0]
+        set({ replayTime: t, replayPlaying: t < replayDuration && s.replayPlaying, layer, cursor,
+          playbackLayer: stage < 2 ? -1 : stage === 2 ? 0 : stage === 3 ? layer : stage < 6 ? blocks : -1,
+          mode: stage === 2 ? 'Attention' : stage === 4 ? 'Predictions' : 'Network',
+          token: stage === 2 && first ? first.offset + replayQuery(first) : -1 })
       }
       return
     }
-    cinematic.current = null
+    replay.current = null
     if (!s.presentation && s.journeyPlaying && s.mode === 'Token Journey' && s.frames.length) {
       journeyClock.current += delta * s.speed
       if (journeyClock.current > 1.06) {

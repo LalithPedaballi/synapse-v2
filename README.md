@@ -1,10 +1,12 @@
 # SYNAPSE V2 · Neural Network Observatory
 
-An interactive 3D instrument for exploring local transformer inference. Choose **GPT-2 Research Mode** for text completion or **Qwen Chat Mode** for conversation. The dashboard keeps the question and answer together below the live network, with measured attention, activations, and next-token probabilities available in the inspector on the right.
+An interactive 3D instrument for exploring local transformer inference. Choose **GPT-2 Research Mode** for text completion or **Qwen Chat Mode** for conversation. The dashboard places the conversation alongside the live network, with measured attention, activations, and next-token probabilities available in the inspector on the right.
 
 ![Neural Network dashboard showing the live Qwen transformer, the chat, and the next-token inspector](assets/screenshots/dashboard.png)
 
-Press **P** for the manual recording workspace. Enter a prompt, press **Play**, and follow the captured computation from tokenization to the generated response. The film button replays your latest completed prompt from its captured trace. See the [presentation guide](docs/PRESENTATION_GUIDE.md).
+[Watch the 44-second demo (MP4)](assets/demo/synapse-v2-demo.mp4). It shows a live chat response, the next-token inspector, and the full Inference Explorer replay.
+
+Press **P** for the manual recording workspace. Enter a prompt, press **Play**, and follow the captured computation from tokenization to the generated response. Choose **Explore Inference** beside a completed answer or press **D** to follow its actual tokens and measurements through the network. See the [Inference Explorer guide](docs/DEMO_GUIDE.md) and [presentation guide](docs/PRESENTATION_GUIDE.md).
 
 <table>
   <tr>
@@ -54,7 +56,7 @@ Run `npm run build` for static assets. A static host needs to forward `/ws` and 
 - **Architecture** explains model-specific tensor shapes. Double-click or select a block to inspect its expanded Q/K/V, softmax, residual and MLP stages.
 - **Token Journey** replays each generated token through the selected model’s actual computation order, with selectable stages and replay speed.
 - **Compare prompts** computes a forward pass for each prompt and shows token differences, embedding and residual distances, attention differences, and candidate probabilities.
-- **Presentation Mode** keeps the camera manual and reveals captured computation over a paced six-stage sequence. See the [manual recording guide](docs/PRESENTATION_GUIDE.md). The original cinematic controls remain in the research workspace.
+- **Presentation Mode** keeps the camera manual and reveals captured computation over a paced six-stage sequence. See the [manual recording guide](docs/PRESENTATION_GUIDE.md).
 
 | Input | Action |
 |---|---|
@@ -63,7 +65,7 @@ Run `npm run build` for static assets. A static host needs to forward `/ws` and 
 | 1–6 | Switch visualization mode |
 | P | Toggle manual Presentation Mode |
 | 0 | Restore overview camera |
-| D | Start or restart the demo |
+| D | Start or restart Inference Explorer |
 | H | Toggle presentation |
 | F | Toggle fullscreen |
 | Space | Pause or resume playback |

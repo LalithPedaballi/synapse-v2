@@ -5,7 +5,7 @@ test('Qwen conversation, token journey, expanded block and model switch', async 
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('/')
-  const ready = page.getByText('Model ready', { exact: false })
+  const ready = page.getByText(/^(Model ready|Inference captured)$/i)
   await expect(ready).toBeVisible({ timeout: 50_000 })
   const model = page.getByRole('combobox', { name: 'Language model' })
   if (await model.inputValue() !== 'qwen') {
@@ -15,7 +15,7 @@ test('Qwen conversation, token journey, expanded block and model switch', async 
   await expect(model).toHaveValue('qwen')
   const prompt = page.getByRole('textbox', { name: 'PROMPT', exact: true })
   const generated = page.locator('.completion-text')
-  const generate = page.getByRole('button', { name: 'Play', exact: true })
+  const generate = page.getByRole('button', { name: 'Send', exact: true })
   await prompt.fill('Hello, my name is Lalith.')
   await generate.click()
   await expect(generated).toContainText('Lalith', { timeout: 45_000 })
@@ -55,7 +55,7 @@ test('Qwen conversation, token journey, expanded block and model switch', async 
   await expect(model).toHaveValue('gpt2')
   await expect(generated).toHaveCount(0)
   await prompt.fill('The capital of France is')
-  await generate.click()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
   await expect(generated).toContainText('The capital of France is Paris', { timeout: 20_000 })
   await expect(ready).toBeVisible({ timeout: 20_000 })
   console.log(JSON.stringify({ greeting, recalled, gpt2: await generated.innerText() }))

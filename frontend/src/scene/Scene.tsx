@@ -1,3 +1,4 @@
+import { replayAt } from '../inferenceReplay'
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
@@ -25,7 +26,8 @@ function Network({ spec, quality }: { spec: Dimensions; quality: number }) {
   const layout = useMemo(() => architecture(spec), [spec])
   const materials = useMemo(() => [neuronMaterial(), connectionMaterial(), signalMaterial()], [])
   const frame = useStore(current)
-  const promptEmbedding = useStore(s => s.presentation && s.presentationPlayback.stage === 1)
+  const promptEmbedding = useStore(s => s.presentation ? s.presentationPlayback.stage === 1
+    : s.replayTime !== null && replayAt(s.replayTime, spec.blocks, s.frames.length).stage === 1)
   const animated = useRef({ change: 0, received: -100 })
   const time = useRef(0)
   const pulses = useRef(0)
@@ -35,7 +37,7 @@ function Network({ spec, quality }: { spec: Dimensions; quality: number }) {
     const layerEnergy = materials[1].uniforms.energyByLayer.value as Float32Array
     layerEnergy.fill(0)
     if (frame) {
-      layerEnergy[0] = Math.tanh(frame.embedding.rms * 2)
+      layerEnergy[0] = Math.tanh((promptEmbedding ? frame.position.prompt ?? frame.embedding : frame.embedding).rms * 2)
       frame.layers.forEach((layer, i) => { layerEnergy[i + 1] = Math.tanh(layer.attn.rms + layer['mlp.act'].rms) })
       layerEnergy[frame.layers.length + 1] = Math.tanh(frame.normalized.rms)
     }
@@ -59,16 +61,19 @@ function Network({ spec, quality }: { spec: Dimensions; quality: number }) {
     const story = play.stage
     const layerProgress = Math.min(spec.blocks - 1, play.fraction * spec.blocks)
     const processing = Math.floor(layerProgress)
-    const captured = s.demoTime === null ? s.playbackLayer : s.demoTime < 10 ? -2 : s.playbackLayer
+    const replay = s.replayTime === null ? null : replayAt(s.replayTime, spec.blocks, s.frames.length)
+    const replayStage = replay?.stage ?? -1
+    const captured = s.playbackLayer
     const staged = !s.live && captured >= -1
     const stage = manual && s.presentationPlayback.cursor >= 0 && story === 3 ? processing
-      : s.demoTime !== null && s.demoTime < 10 ? -1.45 : staged && !manual ? captured : -2
+      : replay ? replayStage < 2 ? -1.45 : replayStage === 6 ? -2 : captured : staged && !manual ? captured : -2
     const sweep = manual ? story < 2 ? -1 : story === 2 ? 0 : story === 3 ? layerProgress : story === 4 ? spec.blocks
-      : elapsed < .17 ? spec.blocks : Math.min(spec.blocks, -1 + (elapsed - .17) * 49) : staged ? captured : s.active && frame ? (pulses.current * 23) % (spec.blocks + 2) - 1 : -1 + elapsed * 8
-    const complete = manual ? play.done : !!frame && !s.active && !staged && s.demoTime === null
+      : elapsed < .17 ? spec.blocks : Math.min(spec.blocks, -1 + (elapsed - .17) * 49)
+      : replay ? captured : staged ? captured : s.active && frame ? (pulses.current * 23) % (spec.blocks + 2) - 1 : -1 + elapsed * 8
+    const complete = manual ? play.done : replay ? replayStage === 6 : !!frame && !s.active && !staged
     settled.current += ((complete ? 1 : 0) - settled.current) * (1 - Math.exp(-delta * 4.2))
     const energy = manual ? (play.cursor < 0 && story !== 0) || play.done ? 0 : story === 5 ? .66 * Math.exp(-elapsed * 4) : (play.cursor < 0 && !s.promptTokens.length) ? 0 : .92
-      : s.demoTime !== null ? (s.demoTime >= 10 ? .77 : 0) : s.playing || (s.live && elapsed < 1.8) ? .91 : 0
+      : replay ? (replayStage > 0 && replayStage < 6 ? .82 : 0) : s.playing || (s.live && elapsed < 1.8) ? .91 : 0
     const presentationFocus = manual && play.cursor >= 0 && !play.done ? (story <= 2 ? (story === 2 ? 0 : -1)
       : story === 3 ? processing : story === 4 ? spec.blocks : -99) : -99
     const pointCount = Math.floor(layout.points.length * boost.points)
@@ -76,9 +81,9 @@ function Network({ spec, quality }: { spec: Dimensions; quality: number }) {
     layout.pointGeometry.setDrawRange(0, pointCount)
     layout.lineGeometry.setDrawRange(0, layout.lineEnds[pathCount - 1] ?? 0)
     layout.signalGeometry.setDrawRange(0, energy ? Math.floor(layout.signalPaths.length * boost.signals * s.density) : 0)
-    if (!manual || s.presentationPlaying) pulses.current += delta * s.signal
+    if (!replay && (!manual || s.presentationPlaying)) pulses.current += delta * s.signal
     for (const mat of materials) {
-      mat.uniforms.time.value = pulses.current
+      mat.uniforms.time.value = s.replayTime === null ? pulses.current : s.replayTime * s.signal
       mat.uniforms.finish.value = settled.current
       mat.uniforms.exposure.value = 1 + (1 - boost.points) * .64
       mat.uniforms.sweep.value = sweep
@@ -86,8 +91,8 @@ function Network({ spec, quality }: { spec: Dimensions; quality: number }) {
       mat.uniforms.stage.value = stage
       mat.uniforms.transition.value = Math.min(1, (time.current - animated.current.change) * 7)
       mat.uniforms.pointScale.value = s.size * renderer.gl.getPixelRatio() * Math.min(1.22, Math.max(.75, renderer.size.height / 625))
-      mat.uniforms.selected.value = manual ? presentationFocus : s.mode === 'Attention' || s.mode === 'Activations' ? s.layer : -99
-      mat.uniforms.componentFocus.value = manual && play.cursor >= 0 && !play.done ? story === 1 ? 1 : story === 2 ? 4 : story === 4 ? 11 : -1 : -1
+      mat.uniforms.selected.value = manual ? presentationFocus : replay && replayStage > 0 && replayStage < 6 ? captured : s.mode === 'Attention' || s.mode === 'Activations' ? s.layer : -99
+      mat.uniforms.componentFocus.value = manual && play.cursor >= 0 && !play.done ? story === 1 ? 1 : story === 2 ? 4 : story === 4 ? 11 : -1 : replayStage === 1 ? 1 : replayStage === 2 ? 4 : replayStage === 4 ? 11 : -1
       mat.uniforms.attentionDim.value = manual && story === 2 && play.cursor >= 0 ? .6 : 0
       mat.uniforms.head.value = s.mode === 'Attention' ? s.head : -99
     }
@@ -161,7 +166,7 @@ function Labels({ spec, container }: { spec: Dimensions; container: RefObject<HT
   const frame = useStore(current)
   const tokens = useStore(s => s.userTokens)
   const token = useStore(s => s.token)
-  const demo = useStore(s => s.demoTime)
+  const replay = useStore(s => s.replayTime)
   const presentation = useStore(s => s.presentation)
   const manual = useStore(s => s.presentation && s.purpose === 'presentation')
   const playback = useStore(s => s.presentationPlayback)
@@ -169,9 +174,10 @@ function Labels({ spec, container }: { spec: Dimensions; container: RefObject<HT
   const input = inputPosition(spec.blocks), output = outputPosition(spec.blocks)
   if (!enabled) return null
   const visible = tokens.filter(item => displayToken(item)).slice(-5)
-  const showTokens = !presentation ? demo === null || demo >= 5 : manual && playback.stage < 3
+  const showTokens = !presentation ? replay === null : manual && playback.stage < 3
   return <div className="spatial-labels" ref={container}>
     {Array.from({ length: spec.blocks }, (_, i) => {
+      if (replay !== null && (mode !== 'Attention' || i !== layer)) return null
       if (presentation && !(manual && playback.stage === 3 && i === layer)) return null
       const center = blockPosition(i, spec.blocks)
       return <button key={i} data-anchor={`${center.x},${center.y - 4.32},${center.z + 2.8}`}
@@ -235,7 +241,7 @@ function Overlays({ spec }: { spec: Dimensions }) {
   const head = useStore(s => s.head)
   const token = useStore(s => s.token)
   const hover = useStore(s => s.attentionHover)
-  const demo = useStore(s => s.demoTime)
+  const replay = useStore(s => s.replayTime)
   const manual = useStore(s => s.presentation && s.purpose === 'presentation')
   const story = useStore(s => s.presentationPlayback.stage)
   const promptTokens = useStore(s => s.userTokens)
@@ -253,7 +259,10 @@ function Overlays({ spec }: { spec: Dimensions }) {
   useEffect(() => () => { feedbackLine.geometry.dispose(); feedbackLine.material.dispose() }, [feedbackLine])
   useFrame((_, dt) => {
     if (!feedbackHead.current) return
-    if (!manual || playing) feedbackProgress.current += dt * 1.45
+    if (replay !== null) {
+      const progress = replayAt(replay, spec.blocks, 1).fraction
+      feedbackProgress.current = (progress * 3) % 1
+    } else if (!manual || playing) feedbackProgress.current += dt * 1.45
     feedbackHead.current.visible = feedbackProgress.current < 1
     feedback.getPoint(Math.min(1, feedbackProgress.current), feedbackHead.current.position)
   })
@@ -284,7 +293,7 @@ function Overlays({ spec }: { spec: Dimensions }) {
   useEffect(() => () => arcs.forEach(arc => { arc.geometry.dispose(); arc.material.dispose() }), [arcs])
   return <>
     {arcs.map((arc, i) => <primitive key={i} object={arc} />)}
-    {frame && (manual ? story >= 5 && !done : demo === null || demo >= 35) && <>
+    {frame && (manual ? story >= 5 && !done : replay === null || replayAt(replay, spec.blocks, 1).stage === 5) && <>
       <primitive object={feedbackLine} />
       <mesh ref={feedbackHead}><sphereGeometry args={[.12, 12, 8]} /><meshBasicMaterial color="#ffdaa4" /></mesh>
     </>}
